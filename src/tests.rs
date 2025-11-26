@@ -886,3 +886,57 @@ fn test_parse_completion_with_invalid_content_token_errors_on_eos() {
             .with_channel("analysis");
     assert_eq!(parsed_message, &expected_message);
 }
+
+#[test]
+fn test_constrain_only_without_recipient_parses_as_content_type() {
+    // Test that <|constrain|>TypeName without to= prefix is parsed as content_type, not recipient
+    let encoding = load_harmony_encoding(HarmonyEncodingName::HarmonyGptOss).unwrap();
+    let text = "<|start|>assistant<|channel|>final <|constrain|>DuesDateOutput<|message|>{\"start_date\": \"20250824\"}<|return|>";
+    let tokens = encoding.tokenizer().encode_with_special_tokens(text);
+    let parsed = encoding
+        .parse_messages_from_completion_tokens(tokens, None)
+        .expect("expected to parse");
+    let expected = vec![Message::from_role_and_content(
+        Role::Assistant,
+        "{\"start_date\": \"20250824\"}",
+    )
+    .with_channel("final")
+    .with_content_type("<|constrain|>DuesDateOutput")];
+    assert_eq!(parsed, expected);
+}
+
+#[test]
+fn test_parser_with_role_handles_start_token_in_input() {
+    // Test that when parser is initialized with role=Some(Assistant) and input starts with <|start|>,
+    // the <|start|> token resets the header instead of being included in recipient
+    let encoding = load_harmony_encoding(HarmonyEncodingName::HarmonyGptOss).unwrap();
+    let text = "<|start|>assistant<|channel|>analysis<|message|>Hello<|end|>";
+    let tokens = encoding.tokenizer().encode_with_special_tokens(text);
+    let parsed = encoding
+        .parse_messages_from_completion_tokens(tokens, Some(Role::Assistant))
+        .expect("expected to parse");
+    let expected =
+        vec![
+            Message::from_role_and_content(Role::Assistant, "Hello").with_channel("analysis"),
+        ];
+    assert_eq!(parsed, expected);
+}
+
+#[test]
+fn test_multiple_messages_with_constrain_only() {
+    // Test parsing multiple messages where the second uses <|constrain|> without recipient
+    let encoding = load_harmony_encoding(HarmonyEncodingName::HarmonyGptOss).unwrap();
+    let text = "<|start|>assistant<|channel|>analysis<|message|>Analyzing request.<|end|><|start|>assistant<|channel|>final <|constrain|>OutputType<|message|>{\"result\": true}<|return|>";
+    let tokens = encoding.tokenizer().encode_with_special_tokens(text);
+    let parsed = encoding
+        .parse_messages_from_completion_tokens(tokens, None)
+        .expect("expected to parse");
+    let expected = vec![
+        Message::from_role_and_content(Role::Assistant, "Analyzing request.")
+            .with_channel("analysis"),
+        Message::from_role_and_content(Role::Assistant, "{\"result\": true}")
+            .with_channel("final")
+            .with_content_type("<|constrain|>OutputType"),
+    ];
+    assert_eq!(parsed, expected);
+}

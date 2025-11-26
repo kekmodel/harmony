@@ -1150,7 +1150,15 @@ impl StreamableParser {
                 let msg_tok = self
                     .encoding
                     .render_formatting_token(FormattingToken::Message)?;
+                let start_tok = self
+                    .encoding
+                    .render_formatting_token(FormattingToken::Start)?;
                 match token {
+                    Some(token) if token == start_tok => {
+                        // Encountered a <|start|> token while in Header state.
+                        // This means a new message is starting - reset header_tokens.
+                        header_tokens.clear();
+                    }
                     Some(token) if token == msg_tok => {
                         // Clone the tokens and next_role, then clear the state before parsing
                         let header_tokens_cloned = header_tokens.clone();
@@ -1417,12 +1425,31 @@ impl StreamableParser {
             // SAFETY: we know that there is at least one part remaining, because of is_empty check above
             let last_part = parts.pop().unwrap();
 
+            // Check if the token starts with the constrain marker
+            let starts_with_constrain = self
+                .encoding
+                .mapped_format_token(FormattingToken::ConstrainedFormat)
+                .map(|marker| last_part.starts_with(marker))
+                .unwrap_or(false);
+
             if let Some(stripped) = last_part.strip_prefix("to=") {
                 // The header contains a recipient but *no* content-type.
                 recipient = Some(stripped.to_string());
+            } else if starts_with_constrain {
+                // Token starts with <|constrain|> marker, treat as content_type regardless of num_parts
+                content_type = Some(last_part.to_string());
+
+                // Check if there's a recipient in the remaining parts
+                if let Some(raw_recipient) = parts.pop() {
+                    recipient = if let Some(stripped) = raw_recipient.strip_prefix("to=") {
+                        Some(stripped.to_string())
+                    } else {
+                        Some(raw_recipient.to_string())
+                    };
+                }
             } else if num_parts == 1 {
                 // Only one part total (after potential role removal) and it doesn't start
-                // with "to=" => interpret it as a standalone recipient.
+                // with "to=" or <|constrain|> => interpret it as a standalone recipient.
                 recipient = Some(last_part.to_string());
             } else {
                 // More than one token and the last one is not a recipient -> treat as content-type.
